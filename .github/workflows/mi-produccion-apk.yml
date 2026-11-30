@@ -1,0 +1,43 @@
+name: Mi Producción APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'mi-produccion/**'
+      - '.github/workflows/mi-produccion-apk.yml'
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Herramientas de Android
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick zip
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;35.0.0" "platforms;android-35" > /dev/null
+
+      - name: Llave de firma
+        env:
+          KS_B64: ${{ secrets.MP_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.MP_KS_PASS }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/mp.jks"
+            echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Sin secretos MP_KEYSTORE_B64/MP_KS_PASS: se firma con una llave temporal. Ese APK sirve para probar, pero no se puede actualizar encima con otra compilación."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/mp.jks" -alias miproduccion -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass temporal123 -keypass temporal123 -dname "CN=Mi Produccion"
+            echo "KS_PASS=temporal123" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE=$RUNNER_TEMP/mp.jks" >> "$GITHUB_ENV"
+
+      - name: Compilar APK
+        run: ./mi-produccion/android/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mi-produccion-apk
+          path: mi-produccion/android/build/mi-produccion.apk
