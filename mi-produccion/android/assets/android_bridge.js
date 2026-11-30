@@ -78,6 +78,18 @@
     if (a && handleAnchor(a)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
+  // Botón "atrás" de Android: cerrar la cámara o la ventana abierta.
+  window.__androidBack = function () {
+    var cv = document.getElementById('camView');
+    if (cv && !cv.classList.contains('hide')) { document.getElementById('camCerrar').click(); return true; }
+    var ms = document.querySelectorAll('.modal.on');
+    if (!ms.length) return false;
+    var m = ms[ms.length - 1];
+    var no = m.querySelector('#cNo, #mTareaX, #sX, #visorX');
+    if (no) no.click(); else m.classList.remove('on');
+    return true;
+  };
+
   // Imprimir / Guardar como PDF → diálogo de impresión de Android.
   window.print = function () { A.print(document.title || 'Mi Producción'); };
 

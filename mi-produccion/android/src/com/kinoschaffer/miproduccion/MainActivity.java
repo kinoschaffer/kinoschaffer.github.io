@@ -11,6 +11,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.location.Address;
+import android.location.Geocoder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -48,6 +50,8 @@ import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class MainActivity extends Activity {
@@ -556,6 +560,34 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> openExternal(Uri.parse(url)));
         }
 
+        /** Calle y altura con el geocodificador de Android; responde a window.__geoResult(id, texto). */
+        @JavascriptInterface
+        public void geocode(final String id, final double lat, final double lng) {
+            new Thread(() -> {
+                String r = "";
+                try {
+                    if (Geocoder.isPresent()) {
+                        List<Address> l = new Geocoder(MainActivity.this, Locale.getDefault()).getFromLocation(lat, lng, 1);
+                        if (l != null && !l.isEmpty()) {
+                            Address a = l.get(0);
+                            String calle = a.getThoroughfare();
+                            String loc = a.getLocality() != null ? a.getLocality()
+                                    : a.getSubLocality() != null ? a.getSubLocality() : a.getSubAdminArea();
+                            if (calle != null) {
+                                r = calle + (a.getSubThoroughfare() != null ? " " + a.getSubThoroughfare() : "")
+                                        + (loc != null ? ", " + loc : "");
+                            } else if (a.getAddressLine(0) != null) {
+                                String[] parts = a.getAddressLine(0).split(",");
+                                r = parts.length > 2 ? (parts[0] + "," + parts[1]).trim() : a.getAddressLine(0);
+                            }
+                        }
+                    }
+                } catch (Exception ignored) { }
+                final String js = "window.__geoResult&&window.__geoResult(" + jsStr(id) + "," + jsStr(r) + ")";
+                runOnUiThread(() -> web.evaluateJavascript(js, null));
+            }).start();
+        }
+
         @JavascriptInterface
         public void toast(String msg) {
             runOnUiThread(() -> MainActivity.this.toast(msg));
@@ -676,8 +708,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+        // Primero cierra la cámara o la ventana abierta en la app; si no hay ninguna, sale.
+        web.evaluateJavascript("(window.__androidBack&&window.__androidBack())?1:0", v -> {
+            if ("1".equals(v)) return;
+            if (web.canGoBack()) web.goBack();
+            else finish();
+        });
     }
 
     @Override

@@ -59,6 +59,17 @@ table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:8px 4px;b
 #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;z-index:10}
 #toast.on{opacity:1}
 #visor img{width:100%;border-radius:10px}
+.camv{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column}
+.camv video{flex:1;width:100%;min-height:0;object-fit:contain;background:#000}
+#camFlash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .15s}#camFlash.on{opacity:.8;transition:none}
+.camTop{position:absolute;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#camEstado{color:#fff;font-weight:700;font-size:14px;padding:4px 10px;border-radius:99px;background:#d73a49}
+#camLuz{min-height:44px;background:#0008;color:#fff;border-color:#fff4}#camLuz.on{background:var(--ama);color:#000}
+#camStamp{position:absolute;left:0;right:0;bottom:104px;background:rgba(0,0,0,.6);color:#fff;font:600 14px/1.3 Barlow,sans-serif;padding:8px 12px}
+.camBar{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:#000}
+.camBar button:not(#camShot){background:#222;color:#fff;border-color:#444;font-size:14px;padding:0 10px}
+#camShot{width:72px;height:72px;min-height:72px;border-radius:50%;background:#fff;border:5px solid #888;padding:0}
+#camShot:disabled{opacity:.5}
 @media print{nav,header,.noprint,button{display:none!important}body{padding:0;background:#fff;color:#000}.card{border:1px solid #ccc}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -179,6 +190,14 @@ table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:8px 4px;b
 
 <div class="modal" id="visor"><div class="sheet"><div class="row" style="margin-bottom:8px"><span class="grow mut" id="visorTxt"></span><button id="visorX">✕</button></div><img id="visorImg" alt="Foto"><a id="visorMapa" class="btn" style="width:100%;margin-top:8px" target="_blank" rel="noopener">Ver en Google Maps</a></div></div>
 
+<div id="camView" class="camv hide">
+  <video id="camVideo" playsinline muted autoplay></video>
+  <div id="camFlash"></div>
+  <div class="camTop"><span id="camEstado">Buscando GPS…</span><button id="camLuz" class="hide" aria-label="Linterna">🔦 Luz</button></div>
+  <div id="camStamp"></div>
+  <div class="camBar"><button id="camCerrar">Cancelar</button><button id="camShot" aria-label="Sacar foto"></button><button id="camSistema">Cámara del celular</button></div>
+</div>
+
 <div id="toast"></div>
 
 <script>
@@ -250,7 +269,7 @@ async function cargarThumbs(el,ids,borrable){
 }
 function verFoto(f){
   $('#visorImg').src=f.url;
-  $('#visorTxt').textContent=new Date(f.ts).toLocaleString('es-AR')+(f.lat?` · ${f.lat.toFixed(5)}, ${f.lng.toFixed(5)}`:' · sin ubicación');
+  $('#visorTxt').textContent=new Date(f.ts).toLocaleString('es-AR')+(f.dir?` · ${f.dir}`:'')+(f.lat?` · ${f.lat.toFixed(5)}, ${f.lng.toFixed(5)}`:' · sin ubicación');
   const a=$('#visorMapa');if(f.lat){a.href=`https://maps.google.com/?q=${f.lat},${f.lng}`;a.classList.remove('hide')}else a.classList.add('hide');
   $('#visor').classList.add('on');
 }
@@ -320,30 +339,122 @@ $('#fBorrar').onclick=async()=>{
   D.reg=D.reg.filter(r=>r!==edit);await guardar();$('#mTarea').classList.remove('on');renderHoy();
 };
 
-// ---------- Fotos con GPS y sello ----------
+// ---------- Fotos con GPS, dirección y sello ----------
 let posPend=null;
 function pedirGPS(){return new Promise(res=>{if(!navigator.geolocation)return res(null);try{navigator.geolocation.getCurrentPosition(p=>res(p.coords),()=>res(null),{enableHighAccuracy:true,timeout:15000,maximumAge:60000})}catch(e){res(null)}})}
-$('#btnFoto').onclick=()=>{$('#gpsTxt').textContent='Buscando ubicación…';posPend=pedirGPS();$('#camara').click()};
+
+// Dirección (calle y altura) a partir de las coordenadas
+const dirCache={};let geoN=0;const geoCbs={};
+window.__geoResult=(id,txt)=>{const cb=geoCbs[id];if(cb){delete geoCbs[id];cb(txt||'')}};
+const conTiempo=(p,ms)=>Promise.race([p,new Promise(r=>setTimeout(()=>r(''),ms))]);
+const fmtDir=(calle,num,loc)=>[[calle,num].filter(Boolean).join(' '),loc].filter(Boolean).join(', ');
+function dirAndroid(lat,lng){return new Promise(res=>{const id='g'+(++geoN);geoCbs[id]=res;try{window.AndroidApp.geocode(id,lat,lng)}catch(e){delete geoCbs[id];res('')}})}
+async function dirOSM(lat,lng){
+  try{const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=es&lat=${lat}&lon=${lng}`);if(!r.ok)return'';
+    const j=await r.json(),a=j.address||{};const calle=a.road||a.pedestrian||a.footway||a.path||'';
+    const loc=a.city||a.town||a.village||a.suburb||a.municipality||a.county||'';
+    return calle?fmtDir(calle,a.house_number,loc):(j.display_name||'').split(',').slice(0,3).join(',').trim();
+  }catch(e){return''}
+}
+async function direccion(pos){
+  if(!pos)return'';
+  const k=pos.latitude.toFixed(4)+','+pos.longitude.toFixed(4);
+  if(dirCache[k])return dirCache[k];
+  let d='';
+  if(window.AndroidApp&&window.AndroidApp.geocode)d=await conTiempo(dirAndroid(pos.latitude,pos.longitude),8000);
+  if(!d)d=await conTiempo(dirOSM(pos.latitude,pos.longitude),8000);
+  if(d)dirCache[k]=d;
+  return d;
+}
+
+function lineasSello(ts,pos,dir){
+  const obra=$('#fObra').value.trim();
+  return[new Date(ts).toLocaleString('es-AR'),dir,
+    pos?`${pos.latitude.toFixed(6)}, ${pos.longitude.toFixed(6)} (±${Math.round(pos.accuracy)} m)`:'Sin ubicación GPS',
+    [obra!==dir&&obra,$('#fOrden').value&&'OT '+$('#fOrden').value].filter(Boolean).join(' · '),D.nombre].filter(Boolean);
+}
+async function guardarFoto(src,w,h,pos,dir){
+  const max=1600,k=Math.min(1,max/Math.max(w,h));
+  const cv=document.createElement('canvas');cv.width=Math.round(w*k);cv.height=Math.round(h*k);
+  const g=cv.getContext('2d');g.drawImage(src,0,0,cv.width,cv.height);
+  const ts=Date.now();
+  const lineas=lineasSello(ts,pos,dir);
+  const fs=Math.max(16,Math.round(cv.width/34)),pad=fs*.6,hh=lineas.length*fs*1.3+pad*2;
+  g.fillStyle='rgba(0,0,0,.6)';g.fillRect(0,cv.height-hh,cv.width,hh);
+  g.fillStyle='#fff';g.textBaseline='top';
+  lineas.forEach((t,i)=>{let f=fs;g.font=`600 ${f}px Barlow, sans-serif`;while(f>10&&g.measureText(t).width>cv.width-pad*2){f--;g.font=`600 ${f}px Barlow, sans-serif`}g.fillText(t,pad,cv.height-hh+pad+i*fs*1.3)});
+  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.75));
+  const id=uid();
+  await dbPut('fotos',id,{blob,ts,lat:pos?.latitude??null,lng:pos?.longitude??null,acc:pos?.accuracy??null,dir:dir||''});
+  fotosTmp.push(id);cargarThumbs($('#fFotos'),fotosTmp);
+  if(dir&&!$('#fObra').value.trim())$('#fObra').value=dir;
+  $('#gpsTxt').textContent=pos?(dir?'Foto guardada con ubicación y dirección ✔':'Foto guardada con ubicación ✔ (sin dirección: hace falta internet)'):'Foto guardada sin ubicación (revisá el permiso de ubicación)';
+}
+
+// Cámara de la app, con el sello en vivo antes de sacar la foto
+let cam=null;
+function fotoSistema(){$('#gpsTxt').textContent='Buscando ubicación…';posPend=pedirGPS();$('#camara').click()}
+$('#btnFoto').onclick=abrirCamara;
+async function abrirCamara(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return fotoSistema();
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1920}},audio:false})}
+  catch(e){toast('Uso la cámara del celular');return fotoSistema()}
+  cam={stream,pos:null,dir:'',dirPos:null,buscando:false,ultIntento:0,n:0,luz:false};
+  const v=$('#camVideo');v.srcObject=stream;try{await v.play()}catch(e){}
+  let caps={};try{caps=stream.getVideoTracks()[0].getCapabilities?.()||{}}catch(e){}
+  $('#camLuz').classList.toggle('hide',!caps.torch);$('#camLuz').classList.remove('on');
+  $('#camCerrar').textContent='Cancelar';
+  $('#camView').classList.remove('hide');
+  if(navigator.geolocation)cam.watch=navigator.geolocation.watchPosition(p=>{if(!cam)return;cam.pos=p.coords;actualizarDir();pintarSello()},()=>pintarSello(),{enableHighAccuracy:true,maximumAge:5000,timeout:30000});
+  cam.timer=setInterval(pintarSello,1000);pintarSello();
+}
+function distM(a,b){const r=Math.PI/180,dy=(b.latitude-a.latitude)*r,dx=(b.longitude-a.longitude)*r*Math.cos(a.latitude*r);return 6371000*Math.hypot(dx,dy)}
+async function actualizarDir(){
+  const c=cam;if(!c||c.buscando||!c.pos)return;
+  if(c.dirPos&&distM(c.dirPos,c.pos)<15)return;
+  if(!c.dir&&Date.now()-c.ultIntento<20000)return;
+  c.buscando=true;c.ultIntento=Date.now();pintarSello();
+  const p=c.pos,d=await direccion(p);
+  c.buscando=false;if(cam!==c)return;
+  if(d){c.dir=d;c.dirPos=p}
+  pintarSello();
+}
+function pintarSello(){
+  if(!cam)return;
+  $('#camStamp').innerHTML=lineasSello(Date.now(),cam.pos,cam.dir).map(esc).join('<br>');
+  const e=$('#camEstado');
+  if(!cam.pos){e.textContent='Buscando GPS…';e.style.background='#d73a49';return}
+  const a=Math.round(cam.pos.accuracy);
+  e.textContent=`GPS ±${a} m`+(cam.dir?'':cam.buscando?' · buscando dirección…':' · sin dirección');
+  e.style.background=a<=20?'#2ea043':a<=50?'#b08800':'#d73a49';
+}
+function cerrarCamara(){
+  if(!cam)return;
+  for(const t of cam.stream.getTracks())t.stop();
+  if(cam.watch!=null)navigator.geolocation.clearWatch(cam.watch);
+  clearInterval(cam.timer);cam=null;$('#camVideo').srcObject=null;$('#camView').classList.add('hide');
+}
+$('#camCerrar').onclick=cerrarCamara;
+$('#camSistema').onclick=()=>{cerrarCamara();fotoSistema()};
+$('#camLuz').onclick=async()=>{if(!cam)return;cam.luz=!cam.luz;try{await cam.stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:cam.luz}]})}catch(e){}$('#camLuz').classList.toggle('on',cam.luz)};
+$('#camShot').onclick=async()=>{
+  const c=cam,v=$('#camVideo'),b=$('#camShot');if(!c||!v.videoWidth||b.disabled)return;
+  b.disabled=true;$('#camFlash').classList.add('on');setTimeout(()=>$('#camFlash').classList.remove('on'),120);
+  await guardarFoto(v,v.videoWidth,v.videoHeight,c.pos,c.dir);
+  c.n++;$('#camCerrar').textContent=`Listo (${c.n} foto${c.n>1?'s':''})`;b.disabled=false;pintarSello();
+};
+
+// Cámara del celular (por si la de la app no anda)
 $('#camara').onchange=async e=>{
   const file=e.target.files[0];e.target.value='';if(!file)return;
   $('#gpsTxt').textContent='Procesando foto…';
   const pos=await(posPend||pedirGPS());
+  if(pos)$('#gpsTxt').textContent='Buscando dirección…';
+  const dir=await direccion(pos);
   const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=URL.createObjectURL(file)}).catch(()=>null);
   if(!img){$('#gpsTxt').textContent='No se pudo leer la foto';return}
-  const max=1600,k=Math.min(1,max/Math.max(img.width,img.height));
-  const cv=document.createElement('canvas');cv.width=Math.round(img.width*k);cv.height=Math.round(img.height*k);
-  const g=cv.getContext('2d');g.drawImage(img,0,0,cv.width,cv.height);
-  const ts=Date.now();
-  const lineas=[new Date(ts).toLocaleString('es-AR'),pos?`${pos.latitude.toFixed(6)}, ${pos.longitude.toFixed(6)} (±${Math.round(pos.accuracy)} m)`:'Sin ubicación GPS',[$('#fObra').value,$('#fOrden').value&&'OT '+$('#fOrden').value].filter(Boolean).join(' · '),D.nombre].filter(Boolean);
-  const fs=Math.max(16,Math.round(cv.width/34)),pad=fs*.6,h=lineas.length*fs*1.3+pad*2;
-  g.fillStyle='rgba(0,0,0,.6)';g.fillRect(0,cv.height-h,cv.width,h);
-  g.fillStyle='#fff';g.font=`600 ${fs}px Barlow, sans-serif`;g.textBaseline='top';
-  lineas.forEach((t,i)=>g.fillText(t,pad,cv.height-h+pad+i*fs*1.3));
-  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.75));
-  const id=uid();
-  await dbPut('fotos',id,{blob,ts,lat:pos?.latitude??null,lng:pos?.longitude??null,acc:pos?.accuracy??null});
-  fotosTmp.push(id);cargarThumbs($('#fFotos'),fotosTmp);
-  $('#gpsTxt').textContent=pos?'Foto guardada con ubicación ✔':'Foto guardada sin ubicación (revisá el permiso de ubicación)';
+  await guardarFoto(img,img.width,img.height,pos,dir);
 };
 
 // ---------- Vista RESUMEN ----------
