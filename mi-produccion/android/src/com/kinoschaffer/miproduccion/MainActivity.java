@@ -120,9 +120,20 @@ public class MainActivity extends Activity {
         }
 
         requestStartupPermissions();
+        cleanTemp();
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(START_URL);
+    }
+
+    /** Borra fotos y descargas temporales de más de un día (ya quedaron guardadas en la app). */
+    private void cleanTemp() {
+        long limit = System.currentTimeMillis() - 24L * 3600 * 1000;
+        for (File d : new File[]{PhotoProvider.dir(this), new File(getCacheDir(), "downloads")}) {
+            File[] fs = d.listFiles();
+            if (fs == null) continue;
+            for (File f : fs) if (f.lastModified() < limit) f.delete();
+        }
     }
 
     // ---------- window insets (Android 15 draws edge to edge) ----------
@@ -675,15 +686,6 @@ public class MainActivity extends Activity {
         web.saveState(out);
     }
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-        web.onPause();
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        web.onResume();
-    }
+    // No pausamos el WebView al salir a la cámara: así el GPS sigue buscando la ubicación
+    // mientras se saca la foto.
 }
